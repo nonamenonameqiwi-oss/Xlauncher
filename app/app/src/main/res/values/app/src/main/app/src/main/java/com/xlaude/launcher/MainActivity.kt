@@ -439,3 +439,122 @@ class MainActivity : Activity() {
                 .withEndAction { done.visibility = View.GONE }.start()
         }
     }
+    // ---------- zoom open / close ----------
+
+    private fun lerp(a: Int, b: Int, t: Float) = (a + (b - a) * t).toInt()
+
+    private fun animateOverlay(ov: ZoomOverlay, from: Rect, expand: Boolean, end: () -> Unit) {
+        val w = root.width
+        val h = root.height
+        val startRadius = from.width() * 0.225f
+        val a = if (expand) ValueAnimator.ofFloat(0f, 1f) else ValueAnimator.ofFloat(1f, 0f)
+        a.duration = if (expand) 340 else 320
+        a.interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+        a.addUpdateListener {
+            val t = it.animatedValue as Float
+            val l = lerp(from.left, 0, t)
+            val tp = lerp(from.top, 0, t)
+            val r = lerp(from.right, w, t)
+            val b = lerp(from.bottom, h, t)
+            val lp = ov.layoutParams as FrameLayout.LayoutParams
+            lp.leftMargin = l
+            lp.topMargin = tp
+            lp.width = r - l
+            lp.height = b - tp
+            ov.layoutParams = lp
+            ov.radius = startRadius * (1f - t)
+            ov.invalidateOutline()
+            ov.setProgress(t)
+            content.scaleX = 1f + 0.08f * t
+            content.scaleY = 1f + 0.08f * t
+            content.alpha = 1f - 0.8f * t
+        }
+        a.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) = end()
+        })
+        a.start()
+    }
+
+    private fun launch(app: AppInfo, iconView: View) {
+        if (overlay != null) return
+        val rl = IntArray(2)
+        val il = IntArray(2)
+        root.getLocationOnScreen(rl)
+        iconView.getLocationOnScreen(il)
+        val from = Rect(
+            il[0] - rl[0], il[1] - rl[1],
+            il[0] - rl[0] + iconView.width, il[1] - rl[1] + iconView.height
+        )
+        launchRect = from
+
+        val ov = ZoomOverlay(this, copyIcon(app.icon))
+        overlay = ov
+        root.addView(ov, FrameLayout.LayoutParams(from.width(), from.height()).apply {
+            leftMargin = from.left
+            topMargin = from.top
+        })
+
+        animateOverlay(ov, from, true) {
+            try {
+                val i = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    component = app.cn
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                }
+                startActivity(i, ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle())
+                // Safety net: if the app never took the foreground, collapse back.
+                handler.postDelayed({
+                    if (overlay != null && !paused) collapse()
+                }, 1500)
+            } catch (e: Exception) {
+                collapse()
+            }
+        }
+    }
+
+    private fun collapse() {
+        val ov = overlay ?: return
+        overlay = null
+        animateOverlay(ov, launchRect, false) {
+            root.removeView(ov)
+            content.scaleX = 1f
+            content.scaleY = 1f
+            content.alpha = 1f
+        }
+    }
+
+    // ---------- lifecycle ----------
+
+    override fun onPause() {
+        super.onPause()
+        paused = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        paused = false
+        if (overlay != null) collapse()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            when {
+                overlay != null -> collapse()
+                editing -> setEditing(false)
+                pager.currentItem != 0 -> pager.setCurrentItem(0, true)
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (editing) setEditing(false)
+        // A launcher never finishes itself.
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        content.post { rebuild() }
+    }
+}
